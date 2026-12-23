@@ -93,5 +93,7 @@ export function bookingUrl(trip, name = '', today) {
 }
 
 export function airbnbUrl(trip, today) {
-  return `https://www.airbnb.es/s/${encodeURIComponent(trip.city || trip.name)}/homes?${new URLSearchParams({ ...stayDates(trip, today), adults: '2' })}`;
+  // Airbnb separa ciudad y país con «--» en la dirección.
+  const where = encodeURIComponent((trip.city || trip.name).split(',').map((x) => x.trim().replace(/\s+/g, '-')).filter(Boolean).join('--'));
+  return `https://www.airbnb.es/s/${where}/homes?${new URLSearchParams({ ...stayDates(trip, today), adults: '2' })}`;
 }

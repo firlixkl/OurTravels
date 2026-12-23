@@ -54,5 +54,6 @@ test('descubrir: filtra, quita duplicados y reconoce plazas', () => {
 
 test('enlaces de alojamiento con fechas solo si el viaje es futuro', () => {
   assert.match(bookingUrl(demo, 'Hotel A', '2027-01-01'), /ss=Hotel\+A%2C\+Venecia%2C\+Italia&checkin=2027-03-12&checkout=2027-03-14/);
+  assert.match(airbnbUrl(demo, '2027-01-01'), /\/s\/Venecia--Italia\/homes\?checkin=2027-03-12/);
   assert.doesNotMatch(airbnbUrl(demo, '2028-01-01'), /checkin/);
 });
