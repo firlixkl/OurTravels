@@ -1,8 +1,8 @@
 // Permite abrir la aplicación sin conexión (el mapa y las fotos sí la necesitan).
-const CACHE = 'viajes-v2';
+const CACHE = 'viajes-v3';
 const SHELL = [
   './', 'manifest.webmanifest', 'css/app.css', 'icons/icon.svg', 'icons/icon-192.png',
-  'js/app.js', 'js/model.js', 'js/share.js', 'js/store.js', 'js/places-info.js', 'js/map.js', 'js/search.js', 'js/demo.js',
+  'js/app.js', 'js/model.js', 'js/share.js', 'js/store.js', 'js/places-info.js', 'js/map.js', 'js/sheet.js', 'js/search.js', 'js/demo.js',
   'vendor/maplibre/maplibre-gl.css', 'vendor/maplibre/maplibre-gl.mjs',
 ];
 

@@ -131,7 +131,13 @@ export function createMap(container, { center, onPlace, onPick, onPoi, onHighlig
       const b = map.getBounds();
       return [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].join(',');
     },
-    resize: () => map.resize(),
+    // Centra y ajusta el hueco a la vez: dos animaciones seguidas se interrumpirían.
+    center: (p, px) => map.easeTo({ center: [p.lng, p.lat], padding: { top: 0, left: 0, right: 0, bottom: px } }),
+    // Alto que tapa el panel por abajo: el mapa se centra en la parte que queda a la vista.
+    setCovered(px, animate = true) {
+      const padding = { top: 0, left: 0, right: 0, bottom: px };
+      if (animate) map.easeTo({ padding, duration: 250 }); else map.setPadding(padding);
+    },
     destroy: () => map.remove(),
   };
 }

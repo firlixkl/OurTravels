@@ -4,6 +4,7 @@ import * as store from './store.js';
 import { cachedInfo, highlights, placeInfo } from './places-info.js';
 import { searchPlaces } from './search.js';
 import { demoTrip } from './demo.js';
+import { createSheet } from './sheet.js';
 
 const root = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -266,29 +267,39 @@ async function renderTrip(id) {
   const panel = h('section', { class: 'panel' });
   const body = h('div', { class: 'panel-body' });
   const days = h('nav', { class: 'days', 'aria-label': 'Días' });
-  const grip = h('button', { type: 'button', class: 'grip', 'aria-label': 'Ampliar o reducir el mapa', onclick: () => { root.classList.toggle('big-map'); view.map?.resize(); } }, h('i'));
+  const grip = h('button', { type: 'button', class: 'grip', 'aria-label': 'Ampliar o reducir el mapa', onclick: () => view.sheet.set(view.sheet.state === 'min' ? 'mid' : 'min') }, h('i'));
   const addBtn = h('button', { type: 'button', class: 'btn primary add', onclick: () => openAdd() }, '＋ Añadir sitio');
-  panel.append(grip,
+  const head = h('div', { class: 'sheet-head' }, grip,
     h('header', { class: 'trip-head' }, h('a', { class: 'icon-btn', href: '#', 'aria-label': 'Volver a mis viajes' }, '←'),
       h('button', { type: 'button', class: 'trip-title', onclick: () => editTrip(view.trip) }, h('strong', {}, trip.name), h('span', {}, `${dateRange(trip)} · Editar`)),
       h('button', { type: 'button', class: 'btn', onclick: () => openShare(view.trip) }, 'Compartir')),
-    days, body, addBtn);
+    days);
+  panel.append(head, body, addBtn);
   root.className = 'trip';
   root.replaceChildren(h('div', { class: 'map-wrap' }, mapEl, banner, tiltBtn, sightsBtn), panel);
   view = { trip, map: null, day, selected: null, days, body, banner, pick: null };
+  view.sheet = createSheet({ root, panel, head, body, onChange: (px) => { if (view) { view.covered = px; view.map?.setCovered(px); } } });
   draw();
+  view.sheet.set('mid');
   const current = view;
   try {
     const { createMap } = await import('./map.js');
     if (view !== current) return;
     view.map = createMap(mapEl, {
       center: trip.center,
-      onPlace: (pid) => select(pid, false),
+      onPlace: (pid) => {
+        select(pid, false);
+        if (view.sheet.state !== 'min') return;
+        // Con el mapa completo, se abre el panel para ver la ficha del sitio.
+        view.sheet.set('mid');
+        view.map.center(view.trip.places.find((p) => p.id === pid), view.covered);
+      },
       onPoi: openSight,
       onHighlight: openSight,
       onMove: () => updateSights(current),
       onPick: (coords) => { const cb = view.pick; stopPick(); cb?.(coords); },
     });
+    view.map.setCovered(view.covered, false);
     draw();
     updateSights(current);
     view.map.fit(visible().flatMap((g) => g.places), trip.center);
@@ -334,9 +345,10 @@ function updateSights(v) {
 }
 
 function closeView() {
+  view?.sheet?.destroy();
   view?.map?.destroy();
   view = null;
-  root.classList.remove('big-map');
+  delete root.dataset.sheet;
 }
 
 // Los sitios de un día se ordenan por su posición en la lista.
@@ -438,8 +450,8 @@ function startPick(message, cb) {
   if (!view.map) return toast('El mapa no está disponible.');
   view.pick = cb;
   view.map.setPicking(true);
-  root.classList.add('big-map');
-  view.map.resize();
+  view.beforePick = view.sheet.state;
+  view.sheet.set('min');
   view.banner.hidden = false;
   view.banner.replaceChildren(message, h('button', { type: 'button', class: 'btn small', onclick: stopPick }, 'Cancelar'));
 }
@@ -447,8 +459,7 @@ function startPick(message, cb) {
 function stopPick() {
   view.pick = null;
   view.map?.setPicking(false);
-  root.classList.remove('big-map');
-  view.map?.resize();
+  view.sheet.set(view.beforePick ?? 'mid');
   view.banner.hidden = true;
 }
 
