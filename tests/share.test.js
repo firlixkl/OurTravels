@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeTrip, parseCoords, directionsUrl, dayCount, safeUrl, googleMapsUrl, typeOfPoi } from '../js/model.js';
 import { tripToHash, hashToTrip } from '../js/share.js';
+import { GROUPS, airbnbUrl, bookingUrl, findPlaces, isSquare, samePlace } from '../js/discover.js';
 import { demoTrip } from '../js/demo.js';
 
 const demo = normalizeTrip(demoTrip);
@@ -37,4 +38,21 @@ test('fechas, coordenadas, indicaciones y enlaces', () => {
   assert.match(directionsUrl(demo.places.slice(0, 3)), /origin=45\.4411%2C12\.321/);
   assert.match(googleMapsUrl({ name: 'Bar & Co' }, 'Venecia'), /query=Bar\+%26\+Co%2C\+Venecia/);
   assert.equal(typeOfPoi('lodging'), 'stay');
+});
+
+test('descubrir: filtra, quita duplicados y reconoce plazas', () => {
+  const at = { lat: 45.4, lng: 12.3 };
+  const raw = { pois: [{ ...at, name: 'Hotel A', subclass: 'hotel' }, { ...at, name: 'Hotel A', subclass: 'hotel' }, { ...at, name: 'B', subclass: 'hostel' }, { ...at, name: '', subclass: 'hotel' }], squares: [{ ...at, name: 'Campo X' }, { lat: 45.401, lng: 12.3, name: 'Campo X' }], beaches: [] };
+  const sleep = GROUPS.find((g) => g.id === 'sleep');
+  assert.deepEqual(findPlaces(sleep, new Set(), raw).map((p) => p.name), ['Hotel A', 'B']);
+  assert.deepEqual(findPlaces(sleep, new Set(['hostel']), raw).map((p) => p.name), ['B']);
+  assert.deepEqual(findPlaces(GROUPS[0], new Set(['square']), raw).map((p) => p.name), ['Campo X']);
+  for (const n of ['Campo San Polo', 'Piazza San Marco', 'Plaza Mayor', 'Alexanderplatz', 'Trafalgar Square']) assert.ok(isSquare(n), n);
+  for (const n of ['Calle del Campo', 'Rue de Rivoli', 'Placer', 'Campo']) assert.ok(!isSquare(n), n);
+  assert.ok(samePlace({ ...at, name: 'Hotel a' }, { ...at, name: 'Hotel A' }));
+});
+
+test('enlaces de alojamiento con fechas solo si el viaje es futuro', () => {
+  assert.match(bookingUrl(demo, 'Hotel A', '2027-01-01'), /ss=Hotel\+A%2C\+Venecia%2C\+Italia&checkin=2027-03-12&checkout=2027-03-14/);
+  assert.doesNotMatch(airbnbUrl(demo, '2028-01-01'), /checkin/);
 });

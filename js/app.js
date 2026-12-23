@@ -1,10 +1,11 @@
-import { TYPES, dayColor, dayCount, dayDate, directionsUrl, googleMapsUrl, newId, normalizeTrip, parseCoords, wazeUrl } from './model.js';
+import { FAV_COLOR, TYPES, dayColor, dayCount, dayDate, directionsUrl, googleMapsUrl, newId, normalizeTrip, parseCoords, wazeUrl } from './model.js';
 import { hashToTrip, tripToHash } from './share.js';
 import * as store from './store.js';
 import { cachedInfo, highlights, placeInfo } from './places-info.js';
 import { searchPlaces } from './search.js';
 import { demoTrip } from './demo.js';
 import { createSheet } from './sheet.js';
+import { GROUPS, airbnbUrl, bookingUrl, distance, findPlaces, samePlace, showDistance } from './discover.js';
 
 const root = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -122,12 +123,155 @@ function infoBlock(place) {
   return box;
 }
 
-// Ficha de un punto de interés que todavía no está en el viaje.
-function openSight(s) {
-  openDialog(s.name, (close) => h('div', { class: 'dialog-body' }, infoBlock(s),
-    h('button', { type: 'button', class: 'btn primary', onclick: () => { close(); addPlace({ ...s, wiki: s.wiki || cachedInfo(s)?.wiki }); } }, '＋ Añadir al viaje'),
-    h('div', { class: 'row' }, ...mapLinks(s), out(directionsUrl([s]), 'Cómo llegar'))));
+// Ficha de un punto de interés, esté o no en el viaje.
+const inTrip = (s) => view.trip.places.find((p) => samePlace(p, s));
+const withWiki = (s) => ({ ...s, wiki: s.wiki || cachedInfo(s)?.wiki || '' });
+
+async function toggleFavorite(s) {
+  const mine = inTrip(s);
+  if (mine) {
+    if ((mine.notes || mine.url) && !(await choose(`¿Quitar «${mine.name}»?`, ['Se quitará de Favoritos, con sus notas.'], [['yes', 'Quitar', 'danger'], [null, 'Cancelar', 'quiet']]))) return;
+    await commit((t) => { t.places = t.places.filter((p) => p.id !== mine.id); });
+    toast('Quitado de Favoritos.');
+  } else {
+    const { name, type, lat, lng, wiki } = withWiki(s);
+    await commit((t) => { t.places.push({ id: newId(), name, type: type ?? 'see', lat, lng, wiki, day: null }); });
+    toast('Guardado en Favoritos.');
+  }
 }
+
+function openSight(s) {
+  openDialog(s.name, (close) => {
+    const actions = h('div', { class: 'stack' });
+    const paint = () => {
+      const mine = inTrip(s);
+      actions.replaceChildren(...[
+        mine?.day && h('p', { class: 'muted' }, `Ya está en el ${dayName(mine.day)}.`),
+        !mine?.day && h('button', { type: 'button', class: 'btn fav', 'aria-pressed': String(Boolean(mine)), onclick: safely(async () => { await toggleFavorite(s); paint(); }) }, mine ? '♥ En Favoritos' : '♡ Guardar en Favoritos'),
+        h('button', { type: 'button', class: 'btn primary', onclick: () => { close(); if (mine) editPlace(mine); else addPlace(withWiki(s)); } }, mine ? (mine.day ? 'Editar' : 'Asignar a un día') : '＋ Añadir a un día'),
+      ].filter(Boolean));
+    };
+    paint();
+    return h('div', { class: 'dialog-body' }, infoBlock(s), actions,
+      h('div', { class: 'row' }, ...mapLinks(s), s.type === 'stay' && out(bookingUrl(view.trip, s.name), 'Precio en Booking'), out(directionsUrl([s]), 'Cómo llegar')));
+  });
+}
+
+// ---------- descubrir ----------
+
+let lastGroup = 'see';
+let resultsTimer;
+
+function enterDiscover() {
+  if (!view.map) return toast('El mapa no está disponible.');
+  history.pushState({ discover: true }, '');
+  view.selected = null;
+  view.discover = { group: GROUPS.find((g) => g.id === lastGroup), active: new Set(), text: '', limit: 60, found: null, stale: true };
+  setDiscoverUi(true);
+  view.map.show([], null);
+  view.map.setDiscover(true);
+  view.area = null;
+  updateSights(view);
+  // Desde lejos, el centro del mapa puede caer en medio del mar: se va al destino del viaje.
+  if (view.map.area().zoom < 14) view.map.zoomIn(14.6, view.trip.center);
+  refreshResults();
+}
+
+function leaveDiscover() {
+  clearTimeout(resultsTimer);
+  view.discover = null;
+  setDiscoverUi(false);
+  view.map?.setDiscover(false);
+  view.area = null;
+  draw();
+  paintSights(view);
+  updateSights(view);
+}
+
+function setDiscoverUi(on) {
+  for (const el of [view.tripHead, view.days, view.sightsBtn, view.discoverBtn, view.addBtn]) el.hidden = on;
+  view.discoverHead.hidden = !on;
+  view.body.replaceChildren();
+  view.body.scrollTop = 0;
+  if (on) drawFilters();
+  view.sheet.set(view.sheet.state);
+}
+
+function drawFilters() {
+  const d = view.discover;
+  const chip = (on, label, onclick) => h('button', { type: 'button', class: `chip${on ? ' on' : ''}`, 'aria-pressed': String(on), style: { '--c': d.group.color }, onclick }, label);
+  const change = () => {
+    d.limit = 60;
+    const scroll = [...view.discoverHead.querySelectorAll('.days')].map((x) => x.scrollLeft);
+    drawFilters();
+    view.discoverHead.querySelectorAll('.days').forEach((x, i) => { x.scrollLeft = scroll[i] ?? 0; });
+    view.body.scrollTop = 0;
+    paintSights(view);
+    updateSights(view);
+    refreshResults();
+  };
+  view.discoverHead.replaceChildren(
+    h('header', { class: 'trip-head' }, h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Volver al plan', onclick: () => history.back() }, '←'),
+      h('div', { class: 'trip-title' }, h('strong', {}, 'Descubrir'), h('span', { class: 'count', 'aria-live': 'polite' })),
+      h('button', { type: 'button', class: 'btn', onclick: () => history.back() }, 'Ver plan')),
+    h('nav', { class: 'days groups', 'aria-label': 'Qué buscas' }, GROUPS.map((g) => chip(g === d.group, `${g.icon} ${g.label}`, () => { d.group = g; lastGroup = g.id; d.active.clear(); change(); }))),
+    h('nav', { class: 'days subs', 'aria-label': 'Filtros' }, chip(!d.active.size, 'Todo', () => { d.active.clear(); change(); }),
+      d.group.subs.map((s) => chip(d.active.has(s.id), s.label, () => { if (!d.active.delete(s.id)) d.active.add(s.id); change(); }))));
+  const q = h('input', { type: 'search', value: d.text, maxLength: 80, placeholder: 'Filtrar por nombre', 'aria-label': 'Filtrar por nombre' });
+  q.addEventListener('input', () => { d.text = q.value; d.limit = 60; refreshResults(); });
+  view.body.replaceChildren(h('div', { class: 'discover-tools' }, q,
+    d.group.id === 'sleep' && h('div', { class: 'row' }, out(bookingUrl(view.trip), 'Buscar en Booking ↗'), out(airbnbUrl(view.trip), 'Buscar en Airbnb ↗'))), h('div', { class: 'found' }));
+}
+
+function scheduleResults() {
+  view.discover.stale = true;
+  clearTimeout(resultsTimer);
+  resultsTimer = setTimeout(() => view?.discover && refreshResults(false), 250);
+}
+
+const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+// Las teselas pueden seguir llegando: se repite cuando el mapa termina de cargar.
+function refreshResults(settled = true) {
+  const d = view.discover;
+  if (settled) d.stale = false;
+  const raw = view.map.nearby();
+  d.found = raw && findPlaces(d.group, d.active, raw, wantsSights(view) ? view.sights ?? [] : []);
+  if (d.found && d.text.trim()) d.found = d.found.filter((p) => fold(p.name).includes(fold(d.text.trim())));
+  view.map.showResults(d.found ?? []);
+  drawResults();
+}
+
+function drawResults() {
+  const d = view.discover;
+  const count = view.discoverHead.querySelector('.count');
+  const list = view.body.querySelector('.found');
+  if (!d.found) {
+    count.textContent = 'Acerca el mapa para buscar';
+    list.replaceChildren(h('p', { class: 'muted' }, 'La zona es demasiado grande.'), h('button', { type: 'button', class: 'btn', onclick: () => view.map.zoomIn(14.6) }, 'Acercar el mapa'));
+    return;
+  }
+  const center = view.map.area();
+  const seen = d.found.filter((p) => view.map.inView(p)).map((p) => ({ p, m: distance(p, center) })).sort((a, b) => a.m - b.m);
+  count.textContent = `${plural(seen.length, 'sitio', 'sitios')} en esta zona`;
+  list.replaceChildren(...[
+    seen.length ? h('ol', { style: { '--c': d.group.color } }, seen.slice(0, d.limit).map(({ p, m }) => resultRow(p, m))) : h('p', { class: 'muted' }, 'No hay resultados aquí. Mueve el mapa o cambia los filtros.'),
+    seen.length > d.limit && h('button', { type: 'button', class: 'btn', onclick: () => { d.limit += 60; drawResults(); } }, `Ver más (${seen.length - d.limit})`),
+    seen.length > 0 && h('p', { class: 'muted' }, 'Ordenados por cercanía al centro del mapa, en línea recta.'),
+  ].filter(Boolean));
+}
+
+function resultRow(p, m) {
+  const mine = inTrip(p);
+  return h('li', { class: 'place result-row' },
+    h('button', { type: 'button', class: 'place-main', onclick: () => openSight(p) },
+      p.thumb ? h('img', { class: 'thumb', src: p.thumb, alt: '', loading: 'lazy' }) : h('span', { class: 'thumb' }, p.icon),
+      h('span', { class: 'place-text' }, h('strong', {}, p.name), h('small', {}, [p.label, showDistance(m), mine?.day && `En el día ${mine.day}`].filter(Boolean).join(' · ')))),
+    !mine?.day && h('button', { type: 'button', class: 'icon-btn heart', 'aria-pressed': String(Boolean(mine)), 'aria-label': `${mine ? 'Quitar de' : 'Guardar en'} Favoritos: ${p.name}`, onclick: safely(() => toggleFavorite(p)) }, mine ? '♥' : '♡'));
+}
+
+// El botón «atrás» del móvil vuelve del modo descubrir al plan.
+window.addEventListener('popstate', () => { if (view?.discover && !history.state?.discover) leaveDiscover(); });
 
 // ---------- recibir viajes ----------
 
@@ -231,7 +375,7 @@ function editTrip(trip) {
       }
     }) },
       field('Nombre', name), field('Destino', city), h('div', { class: 'cols' }, field('Ida', start), field('Vuelta', end)),
-      trip && h('p', { class: 'muted' }, 'Si acortas el viaje, los sitios de los días que desaparecen pasan a «Sin día» y se pierden las notas de esos días.'),
+      trip && h('p', { class: 'muted' }, 'Si acortas el viaje, los sitios de los días que desaparecen pasan a «Favoritos» y se pierden las notas de esos días.'),
       submit,
       trip && h('button', { type: 'button', class: 'btn danger', onclick: safely(async () => {
         if (await choose(`¿Borrar «${trip.name}»?`, ['Se borrará de este dispositivo y no se podrá deshacer. Si quieres conservarlo, guarda antes su enlace desde Compartir.'], [['yes', 'Borrar viaje', 'danger'], [null, 'Cancelar', 'quiet']])) {
@@ -266,18 +410,19 @@ async function renderTrip(id) {
   } }, '★ Destacados');
   const panel = h('section', { class: 'panel' });
   const body = h('div', { class: 'panel-body' });
+  const discoverBtn = h('button', { type: 'button', class: 'map-btn discover-btn', onclick: () => enterDiscover() }, '🔍 Descubrir');
+  const discoverHead = h('div', { class: 'discover-head', hidden: true });
   const days = h('nav', { class: 'days', 'aria-label': 'Días' });
   const grip = h('button', { type: 'button', class: 'grip', 'aria-label': 'Ampliar o reducir el mapa', onclick: () => view.sheet.set(view.sheet.state === 'min' ? 'mid' : 'min') }, h('i'));
   const addBtn = h('button', { type: 'button', class: 'btn primary add', onclick: () => openAdd() }, '＋ Añadir sitio');
-  const head = h('div', { class: 'sheet-head' }, grip,
-    h('header', { class: 'trip-head' }, h('a', { class: 'icon-btn', href: '#', 'aria-label': 'Volver a mis viajes' }, '←'),
+  const tripHead = h('header', { class: 'trip-head' }, h('a', { class: 'icon-btn', href: '#', 'aria-label': 'Volver a mis viajes' }, '←'),
       h('button', { type: 'button', class: 'trip-title', onclick: () => editTrip(view.trip) }, h('strong', {}, trip.name), h('span', {}, `${dateRange(trip)} · Editar`)),
-      h('button', { type: 'button', class: 'btn', onclick: () => openShare(view.trip) }, 'Compartir')),
-    days);
+      h('button', { type: 'button', class: 'btn', onclick: () => openShare(view.trip) }, 'Compartir'));
+  const head = h('div', { class: 'sheet-head' }, grip, tripHead, days, discoverHead);
   panel.append(head, body, addBtn);
   root.className = 'trip';
-  root.replaceChildren(h('div', { class: 'map-wrap' }, mapEl, banner, tiltBtn, sightsBtn), panel);
-  view = { trip, map: null, day, selected: null, days, body, banner, pick: null };
+  root.replaceChildren(h('div', { class: 'map-wrap' }, mapEl, banner, tiltBtn, sightsBtn, discoverBtn), panel);
+  view = { trip, map: null, day, selected: null, days, body, banner, pick: null, tripHead, discoverHead, sightsBtn, discoverBtn, addBtn, discover: null };
   view.sheet = createSheet({ root, panel, head, body, onChange: (px) => { if (view) { view.covered = px; view.map?.setCovered(px); } } });
   draw();
   view.sheet.set('mid');
@@ -296,7 +441,8 @@ async function renderTrip(id) {
       },
       onPoi: openSight,
       onHighlight: openSight,
-      onMove: () => updateSights(current),
+      onMove: () => { updateSights(current); if (view?.discover) scheduleResults(); },
+      onIdle: () => { if (view?.discover?.stale) refreshResults(); },
       onPick: (coords) => { const cb = view.pick; stopPick(); cb?.(coords); },
     });
     view.map.setCovered(view.covered, false);
@@ -312,17 +458,22 @@ async function renderTrip(id) {
 // Lugares destacados de la zona visible. Solo se piden otra vez si el mapa cambia bastante.
 let sightsOn = true;
 let sightsTimer;
+// En «Descubrir» son un filtro más de «Qué ver».
+function wantsSights(v) {
+  if (!v.discover) return sightsOn;
+  return v.discover.group.id === 'see' && (!v.discover.active.size || v.discover.active.has('top'));
+}
 // No se repiten los que ya están en el viaje.
 function paintSights(v) {
   const taken = new Set(v.trip.places.map((p) => p.wiki).filter(Boolean));
-  v.map?.showSights(sightsOn ? (v.sights ?? []).filter((s) => !taken.has(s.wiki)) : []);
+  v.map?.showSights(wantsSights(v) ? (v.sights ?? []).filter((s) => v.discover || !taken.has(s.wiki)) : []);
 }
 function updateSights(v) {
   clearTimeout(sightsTimer);
   sightsTimer = setTimeout(async () => {
     if (view !== v || !v.map) return;
     const area = v.map.area();
-    if (!sightsOn || area.zoom < 10.5) {
+    if (!wantsSights(v) || area.zoom < 10.5) {
       v.area = null;
       v.sights = [];
       return paintSights(v);
@@ -334,9 +485,10 @@ function updateSights(v) {
     v.area = { ...area, km };
     try {
       const list = await highlights({ ...area, km });
-      if (view !== v || !sightsOn) return;
+      if (view !== v || !wantsSights(v)) return;
       v.sights = list;
       paintSights(v);
+      if (v.discover) refreshResults();
     } catch (e) {
       console.error(e); // El mapa y el plan siguen funcionando sin destacados.
       v.area = null;
@@ -371,7 +523,7 @@ async function commit(change) {
 }
 
 const dayName = (day, opts = { weekday: 'short', day: 'numeric' }) => {
-  if (!day) return 'Sin día';
+  if (!day) return 'Favoritos';
   const d = dayDate(view.trip, day);
   return d ? `Día ${day} · ${fmt(d, opts)}` : `Día ${day}`;
 };
@@ -393,18 +545,19 @@ function select(pid, fly = true) {
 }
 
 function draw() {
+  if (view.discover) return drawResults();
   const { trip, day } = view;
   const chip = (value, label, color) => h('button', { type: 'button', class: `chip${day === value ? ' on' : ''}`, 'aria-pressed': String(day === value), style: color ? { '--c': color } : null, onclick: () => setDay(value) }, label);
-  view.days.replaceChildren(chip('all', 'Todo'), ...Array.from({ length: dayCount(trip) }, (_, i) => chip(i + 1, dayName(i + 1), dayColor(i + 1))), chip(null, 'Sin día'));
+  view.days.replaceChildren(chip('all', 'Todo'), ...Array.from({ length: dayCount(trip) }, (_, i) => chip(i + 1, dayName(i + 1), dayColor(i + 1))), chip(null, '♥ Favoritos', FAV_COLOR));
 
   const groups = visible();
   view.body.replaceChildren(...groups.filter((g) => day !== 'all' || g.places.length || g.day).map((g) => {
     const info = g.day ? trip.days[g.day - 1] : null;
-    return h('section', { class: 'day', style: { '--c': g.day ? dayColor(g.day) : '#6b6f76' } },
+    return h('section', { class: 'day', style: { '--c': dayColor(g.day) } },
       h('div', { class: 'day-head' }, h('h3', {}, dayName(g.day, { weekday: 'long', day: 'numeric', month: 'long' })),
         g.day && h('button', { type: 'button', class: 'link', onclick: () => editDay(g.day) }, info.notes ? 'Editar notas' : 'Añadir notas')),
       info?.notes && h('p', { class: 'day-notes' }, info.notes),
-      g.places.length ? h('ol', {}, g.places.map((p, i) => placeCard(p, i, g))) : h('p', { class: 'muted' }, 'Todavía no hay sitios aquí.'),
+      g.places.length ? h('ol', {}, g.places.map((p, i) => placeCard(p, i, g))) : h('p', { class: 'muted' }, g.day ? 'Todavía no hay sitios aquí.' : 'Guarda aquí candidatos desde «Descubrir» y decidid después qué día ir.'),
       g.day && g.places.length > 1 && h('a', { class: 'link', target: '_blank', rel: 'noopener noreferrer', href: directionsUrl(g.places) }, 'Ruta a pie en Google Maps ↗'));
   }));
   view.map?.show(groups, view.selected);
@@ -419,7 +572,7 @@ function placeCard(p, i, group) {
   }));
   return h('li', { class: `place${on ? ' on' : ''}${p.done ? ' done' : ''}` },
     h('button', { type: 'button', class: 'place-main', 'aria-expanded': String(on), onclick: () => select(p.id) },
-      h('span', { class: 'num' }, group.day ? String(i + 1) : '·'),
+      h('span', { class: 'num' }, group.day ? String(i + 1) : '♥'),
       h('span', { class: 'place-text' }, h('strong', {}, p.name), h('small', {}, [p.time, `${TYPES[p.type].icon} ${TYPES[p.type].label}`].filter(Boolean).join(' · ')))),
     on && h('div', { class: 'place-more' },
       p.notes && h('p', {}, p.notes),
@@ -502,7 +655,7 @@ function editPlace(place, isNew = false) {
   openDialog(isNew ? 'Nuevo sitio' : 'Editar sitio', (close) => {
     const name = h('input', { required: true, maxLength: 120, value: draft.name });
     const type = h('select', {}, Object.entries(TYPES).map(([k, t]) => h('option', { value: k, selected: k === draft.type }, `${t.icon} ${t.label}`)));
-    const day = h('select', {}, h('option', { value: '' }, 'Sin día'), Array.from({ length: dayCount(view.trip) }, (_, i) => h('option', { value: String(i + 1), selected: draft.day === i + 1 }, dayName(i + 1))));
+    const day = h('select', {}, h('option', { value: '' }, '♥ Favoritos (sin día)'), Array.from({ length: dayCount(view.trip) }, (_, i) => h('option', { value: String(i + 1), selected: draft.day === i + 1 }, dayName(i + 1))));
     const time = h('input', { type: 'time', value: draft.time });
     const notes = h('textarea', { rows: 3, maxLength: 4000, value: draft.notes });
     const url = h('input', { type: 'url', maxLength: 1000, value: draft.url, placeholder: 'https://…' });
@@ -515,6 +668,7 @@ function editPlace(place, isNew = false) {
         if (i >= 0) t.places[i] = draft; else t.places.push(draft);
       });
       close();
+      if (view.discover) return toast(`Guardado en ${dayName(draft.day)}.`);
       if (view.day !== 'all' && view.day !== draft.day) setDay(draft.day);
       view.selected = null;
       select(draft.id);

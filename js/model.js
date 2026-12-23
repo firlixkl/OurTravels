@@ -5,11 +5,13 @@ export const TYPES = {
   see: { label: 'Visita', icon: '🏛️', color: '#c8553d' },
   eat: { label: 'Comer y beber', icon: '🍝', color: '#b87503' },
   do: { label: 'Actividad', icon: '🎟️', color: '#2f7f62' },
+  shop: { label: 'Compras', icon: '🛍️', color: '#0f7c8a' },
   move: { label: 'Transporte', icon: '🚆', color: '#3d6c8f' },
 };
 
 export const DAY_COLORS = ['#c8553d', '#2f7f62', '#3d6c8f', '#b87503', '#7b4fa3', '#0f7c8a', '#a83e6c'];
-export const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
+export const FAV_COLOR = '#c2355b';
+export const dayColor = (day) => (day ? DAY_COLORS[(day - 1) % DAY_COLORS.length] : FAV_COLOR);
 
 const MAX_DAYS = 60;
 const MAX_PLACES = 500;
@@ -130,7 +132,8 @@ export const wazeUrl = (p) => `https://waze.com/ul?${new URLSearchParams({ ll: `
 // Clase de punto de interés del mapa (OpenMapTiles) -> tipo de sitio.
 export function typeOfPoi(cls) {
   if (['lodging', 'campsite'].includes(cls)) return 'stay';
-  if (['restaurant', 'cafe', 'bar', 'beer', 'fast_food', 'ice_cream', 'bakery', 'alcohol_shop', 'grocery'].includes(cls)) return 'eat';
+  if (['restaurant', 'cafe', 'bar', 'beer', 'fast_food', 'ice_cream', 'bakery'].includes(cls)) return 'eat';
+  if (['shop', 'grocery', 'clothing_store', 'alcohol_shop', 'pharmacy', 'books'].includes(cls)) return 'shop';
   if (['railway', 'rail', 'bus', 'ferry_terminal', 'airport', 'harbor', 'parking', 'car', 'fuel', 'bicycle_rental', 'aerialway', 'entrance'].includes(cls)) return 'move';
   if (['museum', 'attraction', 'castle', 'place_of_worship', 'art_gallery', 'monument', 'park', 'garden', 'information', 'town_hall', 'zoo'].includes(cls)) return 'see';
   return 'do';
