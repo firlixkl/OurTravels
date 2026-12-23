@@ -13,7 +13,6 @@ export const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
 
 const MAX_DAYS = 60;
 const MAX_PLACES = 500;
-const MAX_PHOTOS = 60;
 const ID = /^[A-Za-z0-9_-]{1,40}$/;
 
 export function newId() {
@@ -24,8 +23,7 @@ export function newId() {
 const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
 const id = (v) => (typeof v === 'string' && ID.test(v) ? v : newId());
 const time = (v) => (typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : '');
-const photoIds = (v) =>
-  Array.isArray(v) ? [...new Set(v.filter((p) => typeof p === 'string' && ID.test(p)))].slice(0, MAX_PHOTOS) : [];
+const wikiId = (v) => (typeof v === 'string' && /^Q\d{1,12}$/.test(v) ? v : '');
 
 function date(v) {
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return '';
@@ -92,16 +90,12 @@ export function normalizeTrip(raw) {
       notes: text(p.notes, 4000),
       url: safeUrl(p.url),
       done: p.done === true,
-      photos: photoIds(p.photos),
+      wiki: wikiId(p.wiki),
     });
   }
   const days = Array.isArray(raw.days) ? raw.days : [];
-  for (let i = 0; i < total; i++) trip.days.push({ notes: text(days[i]?.notes, 4000), photos: photoIds(days[i]?.photos) });
+  for (let i = 0; i < total; i++) trip.days.push({ notes: text(days[i]?.notes, 4000) });
   return trip;
-}
-
-export function tripPhotoIds(trip) {
-  return [...new Set([...trip.places.flatMap((p) => p.photos), ...trip.days.flatMap((d) => d.photos)])];
 }
 
 // Acepta "45.43, 12.33" o un enlace largo de Google Maps.
@@ -125,4 +119,19 @@ export function directionsUrl(places) {
   const mid = places.slice(1, -1).slice(0, 9);
   if (mid.length) q.set('waypoints', mid.map(pt).join('|'));
   return `https://www.google.com/maps/dir/?${q}`;
+}
+
+export function googleMapsUrl(place, city = '') {
+  return `https://www.google.com/maps/search/?${new URLSearchParams({ api: '1', query: [place.name, city].filter(Boolean).join(', ') })}`;
+}
+
+export const wazeUrl = (p) => `https://waze.com/ul?${new URLSearchParams({ ll: `${p.lat},${p.lng}`, navigate: 'yes' })}`;
+
+// Clase de punto de interés del mapa (OpenMapTiles) -> tipo de sitio.
+export function typeOfPoi(cls) {
+  if (['lodging', 'campsite'].includes(cls)) return 'stay';
+  if (['restaurant', 'cafe', 'bar', 'beer', 'fast_food', 'ice_cream', 'bakery', 'alcohol_shop', 'grocery'].includes(cls)) return 'eat';
+  if (['railway', 'rail', 'bus', 'ferry_terminal', 'airport', 'harbor', 'parking', 'car', 'fuel', 'bicycle_rental', 'aerialway', 'entrance'].includes(cls)) return 'move';
+  if (['museum', 'attraction', 'castle', 'place_of_worship', 'art_gallery', 'monument', 'park', 'garden', 'information', 'town_hall', 'zoo'].includes(cls)) return 'see';
+  return 'do';
 }

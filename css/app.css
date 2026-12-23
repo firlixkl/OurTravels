@@ -77,12 +77,8 @@ button, a { -webkit-tap-highlight-color:transparent; }
 .pin-on { z-index:5; }
 .pin-on span { background:var(--sun); }
 
-.photos { display:grid; grid-template-columns:repeat(auto-fill, minmax(84px, 1fr)); gap:.5rem; }
 .photo { position:relative; width:100%; aspect-ratio:1; overflow:hidden; padding:0; border:0; border-radius:12px; background:#e9e1d0; color:var(--muted); font-size:.8rem; cursor:pointer; }
 .photo img { width:100%; height:100%; object-fit:cover; display:block; }
-.photo-add { border:1.5px dashed #b9ab8d; background:none; color:var(--lagoon); font-size:.9rem; font-weight:600; }
-.photo-wrap { position:relative; }
-.photo-del { position:absolute; top:-6px; right:-6px; width:30px; height:30px; border:2px solid #fff; border-radius:50%; background:var(--ink); color:#fff; font-size:.75rem; cursor:pointer; }
 .photo-full { display:block; max-width:100%; max-height:78dvh; margin:auto; }
 
 .dialog { width:min(480px, calc(100vw - 1.5rem)); max-height:calc(100dvh - 2rem); padding:0; border:0; border-radius:20px; background:var(--paper); color:inherit; box-shadow:0 20px 60px #0006; }
@@ -117,3 +113,18 @@ input:not([type=file]), select, textarea { width:100%; min-width:0; min-height:4
 .pin span::after { content:""; position:absolute; left:13px; bottom:0; border:5px solid transparent; border-top:7px solid var(--c); border-bottom:0; }
 .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { bottom:16px; }
 @media (min-width:820px) { .maplibregl-ctrl-bottom-right, .maplibregl-ctrl-bottom-left { bottom:0; } }
+.strip { display:flex; gap:.5rem; overflow-x:auto; scroll-snap-type:x proximity; padding-bottom:.3rem; }
+.strip .photo { flex:none; width:150px; height:112px; aspect-ratio:auto; scroll-snap-align:start; }
+.info { display:grid; gap:.5rem; min-width:0; }
+.dialog .strip .photo { width:220px; height:165px; }
+.extract { font-size:.95rem; }
+.between { align-items:center; justify-content:space-between; }
+.place-more { min-width:0; }
+.sights-btn { left:62px; width:auto; padding:0 .8rem; font-size:.9rem; }
+.sights-btn[aria-pressed=false] { opacity:.75; color:var(--muted); }
+.pick-banner { top:62px; left:10px; }
+.sight { width:42px; height:42px; padding:0; overflow:hidden; border:3px solid #fff; border-radius:50%; background:#e9e1d0; box-shadow:0 2px 7px #0005; cursor:pointer; }
+.sight img { width:100%; height:100%; object-fit:cover; display:block; }
+.pin { z-index:3; }
+.pin-on { z-index:5; }
+.place-more .extract { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; }

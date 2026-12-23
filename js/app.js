@@ -1,7 +1,7 @@
-import { TYPES, dayColor, dayCount, dayDate, directionsUrl, newId, normalizeTrip, parseCoords, tripPhotoIds } from './model.js';
-import { MAX_FILE, fileName, fileTextToTrip, hashToTrip, tripToFileText, tripToHash } from './share.js';
+import { TYPES, dayColor, dayCount, dayDate, directionsUrl, googleMapsUrl, newId, normalizeTrip, parseCoords, wazeUrl } from './model.js';
+import { hashToTrip, tripToHash } from './share.js';
 import * as store from './store.js';
-import { shrinkPhoto } from './photos.js';
+import { cachedInfo, highlights, placeInfo } from './places-info.js';
 import { searchPlaces } from './search.js';
 import { demoTrip } from './demo.js';
 
@@ -76,68 +76,64 @@ function choose(title, message, options) {
 
 const field = (label, control, hint) => h('label', { class: 'field' }, h('span', {}, label), control, hint && h('small', {}, hint));
 
-// ---------- fotos ----------
+// ---------- información y fotos de internet ----------
 
-function photoImg(id, onclick) {
-  const box = h('button', { type: 'button', class: 'photo', 'aria-label': 'Ver foto', onclick });
-  store.getPhoto(id).then((blob) => {
-    if (!blob) {
-      box.classList.add('missing');
-      box.disabled = true;
-      box.textContent = 'Foto sin recibir';
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const img = h('img', { alt: '', src: url });
-    img.addEventListener('load', () => URL.revokeObjectURL(url));
-    box.append(img);
-  }).catch(fail);
+const credit = (p) => `Foto: ${p.author}${p.license ? ` · ${p.license}` : ''}`;
+const out = (href, label, cls = 'btn small') => h('a', { class: cls, target: '_blank', rel: 'noopener noreferrer', href }, label);
+const mapLinks = (p) => [out(googleMapsUrl(p, view.trip.city), 'Fotos y reseñas en Google'), out(wazeUrl(p), 'Waze')];
+
+function showPhotos(photos, start) {
+  let i = start;
+  openDialog('Fotos', () => {
+    const img = h('img', { class: 'photo-full', alt: '' });
+    const foot = h('p', { class: 'muted' });
+    const count = h('span', {});
+    const go = (delta) => {
+      i = (i + delta + photos.length) % photos.length;
+      const p = photos[i];
+      img.src = p.big;
+      count.textContent = `${i + 1} de ${photos.length}`;
+      foot.replaceChildren(credit(p), ' · ', out(p.page, 'Wikimedia Commons ↗', ''));
+    };
+    go(0);
+    return h('div', { class: 'dialog-body' }, img,
+      h('div', { class: 'row between' }, h('button', { type: 'button', class: 'btn small', 'aria-label': 'Anterior', onclick: () => go(-1) }, '←'), count, h('button', { type: 'button', class: 'btn small', 'aria-label': 'Siguiente', onclick: () => go(1) }, '→')), foot);
+  });
+}
+
+// Se rellena solo cuando llegan los datos.
+function infoBlock(place) {
+  const box = h('div', { class: 'info', 'aria-live': 'polite' });
+  const fill = (info) => box.replaceChildren(...[
+    info.photos.length
+      ? h('div', { class: 'strip' }, info.photos.map((p, i) => h('button', { type: 'button', class: 'photo', 'aria-label': `Ver foto ${i + 1}`, onclick: () => showPhotos(info.photos, i) }, h('img', { src: p.src, alt: '', loading: 'lazy' }))))
+      : h('p', { class: 'muted' }, 'No hay fotos libres de este sitio. Puedes verlas en Google.'),
+    info.nearby && h('p', { class: 'muted' }, 'Fotos hechas cerca; puede que no sean de este sitio.'),
+    (info.extract || info.description) && h('p', { class: 'extract' }, info.extract || info.description),
+    info.article && out(info.article, 'Leer más en Wikipedia ↗', 'link'),
+  ].filter(Boolean));
+  const load = () => {
+    box.replaceChildren(h('p', { class: 'muted' }, 'Buscando fotos…'));
+    placeInfo(place).then(fill, (e) => box.replaceChildren(h('p', { class: 'muted' }, e.message), h('button', { type: 'button', class: 'btn small', onclick: load }, 'Reintentar')));
+  };
+  const ready = cachedInfo(place);
+  if (ready) fill(ready); else load();
   return box;
 }
 
-const showPhoto = safely(async (id) => {
-  const blob = await store.getPhoto(id);
-  if (!blob) return;
-  const url = URL.createObjectURL(blob);
-  openDialog('Foto', () => h('img', { class: 'photo-full', alt: '', src: url })).addEventListener('close', () => URL.revokeObjectURL(url));
-});
-
-// Editor de fotos para formularios. ids es la lista que se modifica.
-function photoEditor(ids) {
-  const grid = h('div', { class: 'photos' });
-  const input = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
-  const draw = () => {
-    grid.replaceChildren(
-      ...ids.map((id) => h('div', { class: 'photo-wrap' }, photoImg(id, () => showPhoto(id)),
-        h('button', { type: 'button', class: 'photo-del', 'aria-label': 'Quitar foto', onclick: () => { ids.splice(ids.indexOf(id), 1); draw(); } }, '✕'))),
-      h('button', { type: 'button', class: 'photo photo-add', onclick: () => input.click() }, '＋ Foto'));
-  };
-  input.addEventListener('change', safely(async () => {
-    const files = [...input.files].slice(0, 60 - ids.length);
-    input.value = '';
-    if (files.length) toast('Preparando fotos…');
-    for (const file of files) {
-      const id = newId();
-      await store.putPhoto(id, await shrinkPhoto(file));
-      ids.push(id);
-      draw();
-    }
-    if (files.length) toast(plural(files.length, 'foto añadida', 'fotos añadidas'));
-  }));
-  draw();
-  return h('div', { class: 'field' }, h('span', {}, 'Fotos'), grid, input);
+// Ficha de un punto de interés que todavía no está en el viaje.
+function openSight(s) {
+  openDialog(s.name, (close) => h('div', { class: 'dialog-body' }, infoBlock(s),
+    h('button', { type: 'button', class: 'btn primary', onclick: () => { close(); addPlace({ ...s, wiki: s.wiki || cachedInfo(s)?.wiki }); } }, '＋ Añadir al viaje'),
+    h('div', { class: 'row' }, ...mapLinks(s), out(directionsUrl([s]), 'Cómo llegar'))));
 }
 
 // ---------- recibir viajes ----------
 
-async function receiveTrip(trip, photos = new Map()) {
+async function receiveTrip(trip) {
   const mine = await store.getTrip(trip.id);
   const when = (t) => new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' }).format(t);
-  const missing = [];
-  for (const id of tripPhotoIds(trip)) if (!photos.has(id) && !(await store.getPhoto(id))) missing.push(id);
   const about = [`${dateRange(trip)} · ${plural(trip.places.length, 'sitio', 'sitios')}`];
-  if (photos.size) about.push(`Incluye ${plural(photos.size, 'foto', 'fotos')}.`);
-  if (missing.length) about.push(`Faltan ${plural(missing.length, 'foto', 'fotos')}: pide el viaje «con fotos» para verlas.`);
   let answer;
   if (mine) {
     about.push(`Tu versión es del ${when(mine.updated)} y la recibida, del ${when(trip.updated)}.`);
@@ -148,38 +144,15 @@ async function receiveTrip(trip, photos = new Map()) {
   }
   if (!answer) return false;
   const saved = answer === 'copy' ? { ...trip, id: newId(), name: `${trip.name} (copia)`.slice(0, 80) } : trip;
-  await store.saveTrip(saved, photos);
+  await store.saveTrip(saved);
   goTo(saved.id);
   return true;
 }
-
-async function receiveText(textValue) {
-  const link = textValue.match(/#v1=[A-Za-z0-9_-]+/);
-  if (link && !textValue.trimStart().startsWith('{')) return receiveTrip(await hashToTrip(link[0]));
-  const { trip, photos } = fileTextToTrip(textValue);
-  return receiveTrip(trip, photos);
-}
-
-const pickFile = () => {
-  const input = h('input', { type: 'file', accept: '.txt,.json,text/plain,application/json' });
-  input.addEventListener('change', safely(async () => {
-    const file = input.files[0];
-    if (!file) return;
-    if (file.size > MAX_FILE) throw new Error('El archivo es demasiado grande.');
-    await receiveText(await file.text());
-  }));
-  input.click();
-};
 
 // ---------- compartir ----------
 
 const openShare = safely(async (trip) => {
   const url = `${location.origin}${location.pathname}${await tripToHash(trip)}`;
-  const photoCount = tripPhotoIds(trip).length;
-  // El archivo se prepara antes de pulsar: el menú de compartir exige un toque reciente.
-  const content = await tripToFileText(trip, store.getPhoto);
-  const file = new File([content], fileName(trip), { type: 'text/plain' });
-  const size = file.size < 1e6 ? `${Math.ceil(file.size / 1000)} KB` : `${(file.size / 1e6).toLocaleString('es', { maximumFractionDigits: 1 })} MB`;
 
   const shareLink = safely(async () => {
     if (navigator.share) {
@@ -199,32 +172,11 @@ const openShare = safely(async (trip) => {
     }
     toast('Enlace copiado. Pégalo en WhatsApp.');
   });
-  const download = () => {
-    const href = URL.createObjectURL(file);
-    h('a', { href, download: file.name }).click();
-    setTimeout(() => URL.revokeObjectURL(href), 60000);
-    toast('Archivo descargado.');
-  };
-  const shareFile = safely(async () => {
-    if (navigator.canShare?.({ files: [file] })) {
-      try {
-        return await navigator.share({ files: [file], title: trip.name });
-      } catch (e) {
-        if (e.name === 'AbortError') return;
-      }
-    }
-    download();
-  });
-
   openDialog('Compartir viaje', () => h('div', { class: 'dialog-body' },
-    h('section', { class: 'option' }, h('h3', {}, 'Enlace'),
-      h('p', {}, photoCount ? 'Rápido, para los cambios del plan. No lleva las fotos; quien ya las tenga las conserva.' : 'La otra persona lo toca y se le abre el viaje.'),
-      url.length > 15000 && h('p', { class: 'warn' }, 'Este viaje tiene mucho texto y el enlace es muy largo. Si no se abre, usa el archivo.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn primary', onclick: shareLink }, 'Enviar enlace'), h('button', { type: 'button', class: 'btn', onclick: copyLink }, 'Copiar'))),
-    h('section', { class: 'option' }, h('h3', {}, photoCount ? 'Con fotos' : 'Archivo'),
-      h('p', {}, photoCount ? `Un solo archivo con el viaje y ${plural(photoCount, 'foto', 'fotos')} (${size}).` : `Sirve como copia de seguridad (${size}).`),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn primary', onclick: shareFile }, photoCount ? 'Enviar con fotos' : 'Enviar archivo'), h('button', { type: 'button', class: 'btn', onclick: download }, 'Descargar'))),
-    h('p', { class: 'muted' }, 'Quien tenga el enlace o el archivo podrá ver el viaje.')));
+    h('p', {}, 'La otra persona toca el enlace y se le abre el viaje.'),
+    url.length > 15000 && h('p', { class: 'warn' }, 'Este viaje tiene mucho texto y el enlace es muy largo. Si no se abre, acorta las notas.'),
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn primary', onclick: shareLink }, 'Enviar enlace'), h('button', { type: 'button', class: 'btn', onclick: copyLink }, 'Copiar')),
+    h('p', { class: 'muted' }, 'Quien tenga el enlace podrá ver el viaje.')));
 });
 
 // ---------- inicio ----------
@@ -233,19 +185,12 @@ async function renderHome() {
   const trips = (await store.listTrips()).sort((a, b) => b.updated - a.updated);
   root.className = 'home';
   root.replaceChildren(
-    h('header', { class: 'hero' }, h('h1', {}, 'Nuestros viajes'), h('p', {}, 'El plan, el mapa y las fotos, en un solo sitio.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn sun', onclick: () => editTrip() }, '＋ Nuevo viaje'), h('button', { type: 'button', class: 'btn ghost', onclick: pickFile }, 'Abrir archivo recibido'))),
+    h('header', { class: 'hero' }, h('h1', {}, 'Nuestros viajes'), h('p', {}, 'El plan y el mapa, en un solo sitio.'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn sun', onclick: () => editTrip() }, '＋ Nuevo viaje'))),
     h('main', { class: 'trip-grid' },
       trips.map((t) => {
-        const first = tripPhotoIds(t)[0];
-        const cover = h('div', { class: 'cover' });
-        if (first) store.getPhoto(first).then((b) => {
-          if (!b) return;
-          const url = URL.createObjectURL(b);
-          const img = h('img', { src: url, alt: '' });
-          img.addEventListener('load', () => URL.revokeObjectURL(url));
-          cover.append(img);
-        }).catch(fail);
+        const photo = t.places.map((p) => cachedInfo(p)?.photos[0]).find(Boolean);
+        const cover = h('div', { class: 'cover' }, photo && h('img', { src: photo.src, alt: '', title: credit(photo) }));
         return h('a', { class: 'trip-card', href: `#viaje=${t.id}` }, cover,
           h('div', {}, h('h2', {}, t.name), h('p', {}, dateRange(t)), h('p', { class: 'muted' }, `${plural(dayCount(t), 'día', 'días')} · ${plural(t.places.length, 'sitio', 'sitios')}`)));
       }),
@@ -285,10 +230,10 @@ function editTrip(trip) {
       }
     }) },
       field('Nombre', name), field('Destino', city), h('div', { class: 'cols' }, field('Ida', start), field('Vuelta', end)),
-      trip && h('p', { class: 'muted' }, 'Si acortas el viaje, los sitios de los días que desaparecen pasan a «Sin día» y se pierden las notas y fotos de esos días.'),
+      trip && h('p', { class: 'muted' }, 'Si acortas el viaje, los sitios de los días que desaparecen pasan a «Sin día» y se pierden las notas de esos días.'),
       submit,
       trip && h('button', { type: 'button', class: 'btn danger', onclick: safely(async () => {
-        if (await choose(`¿Borrar «${trip.name}»?`, ['Se borrará de este dispositivo y no se podrá deshacer. Si quieres conservarlo, descarga antes el archivo desde Compartir.'], [['yes', 'Borrar viaje', 'danger'], [null, 'Cancelar', 'quiet']])) {
+        if (await choose(`¿Borrar «${trip.name}»?`, ['Se borrará de este dispositivo y no se podrá deshacer. Si quieres conservarlo, guarda antes su enlace desde Compartir.'], [['yes', 'Borrar viaje', 'danger'], [null, 'Cancelar', 'quiet']])) {
           await store.deleteTrip(trip.id);
           close();
           goTo();
@@ -312,6 +257,12 @@ async function renderTrip(id) {
   const mapEl = h('div', { class: 'map', 'aria-label': 'Mapa del viaje' });
   const banner = h('div', { class: 'pick-banner', hidden: true });
   const tiltBtn = h('button', { type: 'button', class: 'map-btn', onclick: () => { tiltBtn.textContent = view.map?.tilt() ? '2D' : '3D'; } }, '3D');
+  const sightsBtn = h('button', { type: 'button', class: 'map-btn sights-btn', 'aria-pressed': String(sightsOn), title: 'Mostrar u ocultar los lugares destacados', onclick: () => {
+    sightsOn = !sightsOn;
+    sightsBtn.setAttribute('aria-pressed', String(sightsOn));
+    view.area = null;
+    updateSights(view);
+  } }, '★ Destacados');
   const panel = h('section', { class: 'panel' });
   const body = h('div', { class: 'panel-body' });
   const days = h('nav', { class: 'days', 'aria-label': 'Días' });
@@ -323,7 +274,7 @@ async function renderTrip(id) {
       h('button', { type: 'button', class: 'btn', onclick: () => openShare(view.trip) }, 'Compartir')),
     days, body, addBtn);
   root.className = 'trip';
-  root.replaceChildren(h('div', { class: 'map-wrap' }, mapEl, banner, tiltBtn), panel);
+  root.replaceChildren(h('div', { class: 'map-wrap' }, mapEl, banner, tiltBtn, sightsBtn), panel);
   view = { trip, map: null, day, selected: null, days, body, banner, pick: null };
   draw();
   const current = view;
@@ -333,14 +284,53 @@ async function renderTrip(id) {
     view.map = createMap(mapEl, {
       center: trip.center,
       onPlace: (pid) => select(pid, false),
+      onPoi: openSight,
+      onHighlight: openSight,
+      onMove: () => updateSights(current),
       onPick: (coords) => { const cb = view.pick; stopPick(); cb?.(coords); },
     });
     draw();
+    updateSights(current);
     view.map.fit(visible().flatMap((g) => g.places), trip.center);
   } catch (e) {
     console.error(e);
     mapEl.append(h('p', { class: 'map-error' }, 'No se puede mostrar el mapa en este dispositivo o sin conexión. El plan sigue disponible.'));
   }
+}
+
+// Lugares destacados de la zona visible. Solo se piden otra vez si el mapa cambia bastante.
+let sightsOn = true;
+let sightsTimer;
+// No se repiten los que ya están en el viaje.
+function paintSights(v) {
+  const taken = new Set(v.trip.places.map((p) => p.wiki).filter(Boolean));
+  v.map?.showSights(sightsOn ? (v.sights ?? []).filter((s) => !taken.has(s.wiki)) : []);
+}
+function updateSights(v) {
+  clearTimeout(sightsTimer);
+  sightsTimer = setTimeout(async () => {
+    if (view !== v || !v.map) return;
+    const area = v.map.area();
+    if (!sightsOn || area.zoom < 10.5) {
+      v.area = null;
+      v.sights = [];
+      return paintSights(v);
+    }
+    const km = [0.5, 1, 2, 4, 8].find((r) => r >= area.km) ?? 8;
+    const old = v.area;
+    const moved = old ? Math.hypot((area.lat - old.lat) * 111, (area.lng - old.lng) * 111 * Math.cos((area.lat * Math.PI) / 180)) : Infinity;
+    if (old && old.km === km && moved < km * 0.4) return;
+    v.area = { ...area, km };
+    try {
+      const list = await highlights({ ...area, km });
+      if (view !== v || !sightsOn) return;
+      v.sights = list;
+      paintSights(v);
+    } catch (e) {
+      console.error(e); // El mapa y el plan siguen funcionando sin destacados.
+      v.area = null;
+    }
+  }, 500);
 }
 
 function closeView() {
@@ -365,6 +355,7 @@ async function commit(change) {
   await store.saveTrip(clean);
   view.trip = clean;
   draw();
+  paintSights(view);
 }
 
 const dayName = (day, opts = { weekday: 'short', day: 'numeric' }) => {
@@ -399,9 +390,8 @@ function draw() {
     const info = g.day ? trip.days[g.day - 1] : null;
     return h('section', { class: 'day', style: { '--c': g.day ? dayColor(g.day) : '#6b6f76' } },
       h('div', { class: 'day-head' }, h('h3', {}, dayName(g.day, { weekday: 'long', day: 'numeric', month: 'long' })),
-        g.day && h('button', { type: 'button', class: 'link', onclick: () => editDay(g.day) }, info.notes || info.photos.length ? 'Editar notas' : 'Notas y fotos')),
+        g.day && h('button', { type: 'button', class: 'link', onclick: () => editDay(g.day) }, info.notes ? 'Editar notas' : 'Añadir notas')),
       info?.notes && h('p', { class: 'day-notes' }, info.notes),
-      info?.photos.length > 0 && h('div', { class: 'photos' }, info.photos.map((id) => photoImg(id, () => showPhoto(id)))),
       g.places.length ? h('ol', {}, g.places.map((p, i) => placeCard(p, i, g))) : h('p', { class: 'muted' }, 'Todavía no hay sitios aquí.'),
       g.day && g.places.length > 1 && h('a', { class: 'link', target: '_blank', rel: 'noopener noreferrer', href: directionsUrl(g.places) }, 'Ruta a pie en Google Maps ↗'));
   }));
@@ -418,28 +408,29 @@ function placeCard(p, i, group) {
   return h('li', { class: `place${on ? ' on' : ''}${p.done ? ' done' : ''}` },
     h('button', { type: 'button', class: 'place-main', 'aria-expanded': String(on), onclick: () => select(p.id) },
       h('span', { class: 'num' }, group.day ? String(i + 1) : '·'),
-      h('span', { class: 'place-text' }, h('strong', {}, p.name), h('small', {}, [p.time, `${TYPES[p.type].icon} ${TYPES[p.type].label}`, p.photos.length && plural(p.photos.length, 'foto', 'fotos')].filter(Boolean).join(' · ')))),
+      h('span', { class: 'place-text' }, h('strong', {}, p.name), h('small', {}, [p.time, `${TYPES[p.type].icon} ${TYPES[p.type].label}`].filter(Boolean).join(' · ')))),
     on && h('div', { class: 'place-more' },
       p.notes && h('p', {}, p.notes),
-      p.photos.length > 0 && h('div', { class: 'photos' }, p.photos.map((id) => photoImg(id, () => showPhoto(id)))),
+      infoBlock(p),
       h('div', { class: 'row' },
         h('button', { type: 'button', class: 'btn small', onclick: safely(() => commit((t) => { const x = t.places.find((q) => q.id === p.id); x.done = !x.done; })) }, p.done ? 'Marcar pendiente' : '✓ Visitado'),
         h('button', { type: 'button', class: 'btn small', onclick: () => editPlace(p) }, 'Editar'),
         h('a', { class: 'btn small', target: '_blank', rel: 'noopener noreferrer', href: directionsUrl([p]) }, 'Cómo llegar'),
+        ...mapLinks(p),
         p.url && h('a', { class: 'btn small', target: '_blank', rel: 'noopener noreferrer', href: p.url }, 'Web'),
         i > 0 && h('button', { type: 'button', class: 'btn small', 'aria-label': 'Subir', onclick: move(-1) }, '↑'),
         i < group.places.length - 1 && h('button', { type: 'button', class: 'btn small', 'aria-label': 'Bajar', onclick: move(1) }, '↓'))));
 }
 
 function editDay(day) {
-  const info = structuredClone(view.trip.days[day - 1]);
+  const info = view.trip.days[day - 1];
   openDialog(dayName(day), (close) => {
     const notes = h('textarea', { rows: 4, maxLength: 4000, value: info.notes });
     return h('form', { class: 'dialog-body', onsubmit: safely(async (e) => {
       e.preventDefault();
-      await commit((t) => { t.days[day - 1] = { notes: notes.value, photos: info.photos }; });
+      await commit((t) => { t.days[day - 1] = { notes: notes.value }; });
       close();
-    }) }, field('Notas', notes), photoEditor(info.photos), h('button', { class: 'btn primary' }, 'Guardar'));
+    }) }, field('Notas', notes), h('button', { class: 'btn primary' }, 'Guardar'));
   });
 }
 
@@ -461,8 +452,11 @@ function stopPick() {
   view.banner.hidden = true;
 }
 
+// Abre el formulario con los datos de un resultado, un icono del mapa o un punto marcado.
+const addPlace = (found) => editPlace({ id: newId(), type: found.type ?? 'see', time: '', notes: '', url: '', done: false, wiki: found.wiki ?? '', day: typeof view.day === 'number' ? view.day : view.day === 'all' ? 1 : null, name: found.name ?? '', lat: found.lat, lng: found.lng }, true);
+
 function openAdd() {
-  const add = (found) => editPlace({ id: newId(), type: 'see', time: '', notes: '', url: '', done: false, photos: [], day: typeof view.day === 'number' ? view.day : view.day === 'all' ? 1 : null, name: found.name ?? '', lat: found.lat, lng: found.lng }, true);
+  const add = addPlace;
   openDialog('Añadir sitio', (close) => {
     const q = h('input', { type: 'search', required: true, maxLength: 1000, placeholder: 'Ca’ d’Oro, un hotel, una calle…', enterKeyHint: 'search' });
     const results = h('div', { class: 'results', 'aria-live': 'polite' });
@@ -515,11 +509,10 @@ function editPlace(place, isNew = false) {
       select(draft.id);
     }) },
       field('Nombre', name), h('div', { class: 'cols' }, field('Tipo', type), field('Hora', time)), field('Día', day), field('Notas', notes), field('Enlace', url, 'Reserva, entradas, web…'),
-      photoEditor(draft.photos),
       h('button', { type: 'button', class: 'btn', onclick: () => { read(); close(); startPick('Toca la nueva ubicación', (c) => editPlace({ ...draft, ...c }, isNew)); } }, 'Cambiar ubicación en el mapa'),
       h('button', { class: 'btn primary' }, 'Guardar'),
       !isNew && h('button', { type: 'button', class: 'btn danger', onclick: safely(async () => {
-        if (await choose(`¿Quitar «${place.name}»?`, ['Se quitará del viaje, con sus notas y fotos.'], [['yes', 'Quitar sitio', 'danger'], [null, 'Cancelar', 'quiet']])) {
+        if (await choose(`¿Quitar «${place.name}»?`, ['Se quitará del viaje, con sus notas.'], [['yes', 'Quitar sitio', 'danger'], [null, 'Cancelar', 'quiet']])) {
           view.selected = null;
           await commit((t) => { t.places = t.places.filter((x) => x.id !== place.id); });
           close();
@@ -556,15 +549,5 @@ window.addEventListener('hashchange', route);
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
-  await store.cleanPhotos().catch(console.error);
   await route();
-  if (new URLSearchParams(location.search).has('recibido')) {
-    history.replaceState(null, '', location.pathname);
-    await safely(async () => {
-      const cache = await caches.open('viajes-recibido');
-      const res = await cache.match('recibido');
-      await cache.delete('recibido');
-      if (res) await receiveText(await res.text());
-    })();
-  }
 })();

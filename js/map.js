@@ -1,9 +1,9 @@
 import * as maplibregl from '../vendor/maplibre/maplibre-gl.mjs';
-import { TYPES, dayColor } from './model.js';
+import { TYPES, dayColor, typeOfPoi } from './model.js';
 
 const STYLE = 'https://tiles.openfreemap.org/styles/liberty';
 
-export function createMap(container, { center, onPlace, onPick }) {
+export function createMap(container, { center, onPlace, onPick, onPoi, onHighlight, onMove }) {
   const map = new maplibregl.Map({ container, style: STYLE, center, zoom: 13, maxPitch: 70, attributionControl: { compact: true } });
   map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
   map.addControl(new maplibregl.GeolocateControl({ trackUserLocation: true, positionOptions: { enableHighAccuracy: true } }), 'top-right');
@@ -11,14 +11,39 @@ export function createMap(container, { center, onPlace, onPick }) {
   let markers = [];
   let routes = { type: 'FeatureCollection', features: [] };
   let picking = false;
+  let sights = [];
 
   map.on('style.load', () => {
+    if (map.getLayer('poi_r1')) map.setLayerZoomRange('poi_r1', 14, 24);
+    if (map.getLayer('poi_r7')) map.setLayerZoomRange('poi_r7', 15, 24);
     map.addSource('routes', { type: 'geojson', data: routes });
     const layout = { 'line-cap': 'round', 'line-join': 'round' };
     map.addLayer({ id: 'routes-halo', type: 'line', source: 'routes', layout, paint: { 'line-color': '#fff', 'line-width': 6, 'line-opacity': 0.8 } });
     map.addLayer({ id: 'routes', type: 'line', source: 'routes', layout, paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-dasharray': [1, 1.8] } });
   });
-  map.on('click', (e) => picking && onPick({ lat: e.lngLat.lat, lng: e.lngLat.lng }));
+  // Los iconos del propio mapa (hoteles, bares, museos…) también se pueden tocar.
+  const poiAt = (point) => {
+    const layers = (map.getStyle()?.layers ?? []).filter((l) => l['source-layer'] === 'poi').map((l) => l.id);
+    if (!layers.length) return null;
+    const r = 14;
+    const near = map.queryRenderedFeatures([[point.x - r, point.y - r], [point.x + r, point.y + r]], { layers })
+      .filter((f) => f.geometry.type === 'Point' && (f.properties.name || f.properties['name:latin']))
+      .map((f) => {
+        const p = map.project(f.geometry.coordinates);
+        return { f, d: Math.hypot(p.x - point.x, p.y - point.y) };
+      })
+      .sort((a, b) => a.d - b.d)[0]?.f;
+    if (!near) return null;
+    const { properties: q, geometry } = near;
+    return { name: q['name:es'] || q.name || q['name:latin'], type: typeOfPoi(q.class), lng: geometry.coordinates[0], lat: geometry.coordinates[1] };
+  };
+  map.on('click', (e) => {
+    if (picking) return onPick({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+    const poi = poiAt(e.point);
+    if (poi) onPoi(poi);
+  });
+  map.on('mousemove', (e) => { if (!picking) map.getCanvas().style.cursor = poiAt(e.point) ? 'pointer' : ''; });
+  map.on('moveend', () => onMove());
 
   return {
     // groups: [{ day, places }] con los sitios visibles, ya en orden.
@@ -60,6 +85,31 @@ export function createMap(container, { center, onPlace, onPick }) {
           })),
       };
       map.getSource('routes')?.setData(routes);
+    },
+    showSights(list) {
+      sights.forEach((m) => m.remove());
+      sights = list.map((s) => {
+        const el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'sight';
+        el.title = s.name;
+        el.setAttribute('aria-label', `Ver ${s.name}`);
+        const img = document.createElement('img');
+        img.src = s.thumb;
+        img.alt = '';
+        el.append(img);
+        el.addEventListener('click', (e) => {
+          if (picking) return;
+          e.stopPropagation();
+          onHighlight(s);
+        });
+        return new maplibregl.Marker({ element: el }).setLngLat([s.lng, s.lat]).addTo(map);
+      });
+    },
+    area() {
+      const c = map.getCenter();
+      const ne = map.getBounds().getNorthEast();
+      return { lat: c.lat, lng: c.lng, km: c.distanceTo(ne) / 1000, zoom: map.getZoom() };
     },
     fit(places, fallback) {
       if (!places.length) return map.flyTo({ center: fallback, zoom: 13 });
